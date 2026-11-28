@@ -285,6 +285,10 @@ def levelSet(img, region_id, obj_uid, image_paras):
     parent_ids = {}  # store current parent depressions
     nbr_ids = {}  # store the inner-neighbor ids of current parent depressions
     dep_list = []  # list for storing depressions
+    if max_elev - min_elev < min_depth:
+        del img
+        return level_img, dep_list
+
     rows, cols = img.shape
     if rows == 1 or cols == 1:  # if the depression is a horizontal or vertical line
         cells = rows * cols
@@ -345,6 +349,9 @@ def levelSet(img, region_id, obj_uid, image_paras):
         # objects = measure.regionprops(label_objects, img, coordinates='xy')
         objects = measure.regionprops(label_objects, img)
         for i, object in enumerate(objects):
+            if object.max_intensity - object.min_intensity < min_depth:
+                continue
+
             row, col = object.coords[0]  # get a boundary cell
             bbox = object.bbox
 
@@ -409,6 +416,8 @@ def levelSet(img, region_id, obj_uid, image_paras):
                 # print("current id: {}".format(parent_ids.keys()))
                 # (row, col) = object.coords[0]
                 parent_id = level_img[row, col]
+                if parent_id not in parent_ids:
+                    continue
                 parent_ids[parent_id] += 1
                 nbr_ids[parent_id].append(i)
 
@@ -641,6 +650,8 @@ def extract_levels(
         tuple: The single level image, properties of region grouped level image, properties of region grouped object image.
     """
     max_level = int(np.max(level_img))
+    if max_level <= 0:
+        return True
     combined_images = []
     single_images = []
     img = np.copy(level_img)
