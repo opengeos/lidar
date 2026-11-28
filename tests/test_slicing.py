@@ -156,8 +156,14 @@ class TestLevelSetMinDepth(unittest.TestCase):
         """extract_levels should not crash when no depressions pass min_depth."""
         zeros = np.zeros((8, 8), dtype=float)
         result = extract_levels(
-            zeros, zeros, min_size=5, no_data=9999.0,
-            out_img_dir="", out_shp_dir="", template="", bool_comb=False,
+            zeros,
+            zeros,
+            min_size=5,
+            no_data=9999.0,
+            out_img_dir="",
+            out_shp_dir="",
+            template="",
+            bool_comb=False,
         )
         self.assertTrue(result)
 
