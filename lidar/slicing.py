@@ -741,7 +741,13 @@ def np2rdarray(in_array, no_data, projection, geotransform):
 
 
 def DelineateDepressions(
-    in_sink, min_size, min_depth, interval, out_dir, bool_level_shp=False
+    in_sink,
+    min_size,
+    min_depth,
+    interval,
+    out_dir,
+    bool_level_shp=False,
+    in_region=None,
 ):
     """Delineates nested depressions.
 
@@ -752,6 +758,8 @@ def DelineateDepressions(
         interval (float): The slicing interval.
         out_dir (str): The file path to the output directory.
         bool_level_shp (bool, optional): Whether to generate shapefiles for each individual level. Defaults to False.
+        in_region (str, optional): The file path to region.tif from ExtractSinks. If given, region ids are read from it.
+            Use it when sinks can contain cells at exactly 0 m, which are no-data in the sink image. Defaults to None.
 
     Returns:
         tuple: The output level image, and the output object image.
@@ -788,9 +796,14 @@ def DelineateDepressions(
     print("Pixel resolution: " + str(resolution))
     print("Read data time: {:.4f} seconds".format(time.time() - read_time))
 
-    # label the regions as they are in the sink image, before any cells are removed,
-    # so that the region ids are the same as in the output of ExtractSinks
-    sink_labels, _ = ndimage.label((image != 0) & (image != no_data_raw))
+    # region ids must be the same as in the output of ExtractSinks, so take them from its
+    # region image, or label the sink image before any cells are removed below
+    if in_region is not None:
+        sink_labels = gdal.Open(in_region).ReadAsArray()
+        if sink_labels.shape != image.shape:
+            raise ValueError("in_region and in_sink must have the same shape.")
+    else:
+        sink_labels, _ = ndimage.label((image != 0) & (image != no_data_raw))
 
     min_elev, max_elev, no_data = get_min_max_nodata(
         image

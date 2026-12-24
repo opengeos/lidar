@@ -9,8 +9,9 @@ import unittest
 
 import numpy as np
 import pandas as pd
-from osgeo import gdal
+from osgeo import gdal, ogr
 
+from lidar.common import join_tables
 from lidar.filling import ExtractSinks
 from lidar.slicing import (
     DelineateDepressions,
@@ -182,8 +183,8 @@ class TestOutputIds(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.out_dir = tmp.name
 
-    def run_workflow(self, dem, sink_size=2, dep_size=2):
-        """Runs both steps and returns the region raster, ID raster and table."""
+    def extract_sinks(self, dem, min_size=2):
+        """Writes the DEM to a file and runs the first step on it."""
         dem_path = os.path.join(self.out_dir, "input.tif")
         rows, cols = dem.shape
         ds = gdal.GetDriverByName("GTiff").Create(
@@ -194,11 +195,17 @@ class TestOutputIds(unittest.TestCase):
         ds.GetRasterBand(1).WriteArray(dem)
         ds = None
 
-        sink = ExtractSinks(dem_path, sink_size, self.out_dir, engine="richdem")
+        return ExtractSinks(dem_path, min_size, self.out_dir, engine="richdem")
+
+    def run_workflow(self, dem, sink_size=2, dep_size=2, use_region=False):
+        """Runs both steps and returns the region raster, ID raster and table."""
+        sink = self.extract_sinks(dem, sink_size)
+        region_path = os.path.join(self.out_dir, "region.tif")
+        kwargs = {"in_region": region_path} if use_region else {}
         dep_id_path, _ = DelineateDepressions(
-            sink, dep_size, 0.5, 0.2, self.out_dir, False
+            sink, dep_size, 0.5, 0.2, self.out_dir, False, **kwargs
         )
-        regions = gdal.Open(os.path.join(self.out_dir, "region.tif")).ReadAsArray()
+        regions = gdal.Open(region_path).ReadAsArray()
         ids = gdal.Open(dep_id_path).ReadAsArray()
         info = pd.read_csv(os.path.join(self.out_dir, "depressions_info.csv"))
         return regions, ids, info
@@ -244,6 +251,51 @@ class TestOutputIds(unittest.TestCase):
 
         self.assertEqual(list(info["region_id"]), [2])
         self.assert_ids_match(regions, ids, info)
+
+    def test_region_id_with_sink_at_zero(self):
+        """With in_region, sink cells at 0 m must not change the region IDs."""
+        dem = np.full((14, 20), 10.0)
+        dem[2:4, 2:4] = 0.0  # missing from sink.tif
+        dem[6:9, 2:13] = 9.0
+        dem[7, 3:12] = 8.0
+        dem[6:9, 7] = 0.0  # splits the region in sink.tif
+        dem[10:13, 15:19] = 9.0
+        dem[11, 16:18] = 8.0
+
+        regions, ids, info = self.run_workflow(dem, use_region=True)
+
+        self.assertEqual(list(info["region_id"]), [2, 2, 3])
+        self.assert_ids_match(regions, ids, info)
+
+    def test_in_region_with_another_shape(self):
+        """A region raster of another DEM must be refused."""
+        dem = np.full((14, 14), 10.0)
+        dem[7:12, 7:12] = 9.0
+        dem[8:11, 8:11] = 8.0
+        sink = self.extract_sinks(dem)
+        other = os.path.join(self.out_dir, "other.tif")
+        gdal.GetDriverByName("GTiff").Create(other, 5, 5, 1, gdal.GDT_Int32)
+
+        with self.assertRaises(ValueError):
+            DelineateDepressions(sink, 2, 0.5, 0.2, self.out_dir, in_region=other)
+
+    def test_join_tables_replaces_old_file_without_sinks(self):
+        """A run without sinks must not leave the previous result in place."""
+        out_shp = os.path.join(self.out_dir, "joined.shp")
+        dem = np.full((14, 14), 10.0)
+        dem[7:12, 7:12] = 9.0
+        dem[8:11, 8:11] = 8.0
+
+        for data, count in [(dem, 1), (np.full((14, 14), 10.0), 0)]:
+            self.extract_sinks(data)
+            join_tables(
+                os.path.join(self.out_dir, "regions.shp"),
+                os.path.join(self.out_dir, "regions_info.csv"),
+                out_shp,
+            )
+            ds = ogr.Open(out_shp)
+            self.assertEqual(ds.GetLayer().GetFeatureCount(), count)
+            ds = None
 
     def test_nan_cells_are_not_a_region(self):
         """NaN cells must not be counted as a sink region."""

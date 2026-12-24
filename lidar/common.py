@@ -713,14 +713,13 @@ def join_tables(in_shp, in_csv, out_shp):
 
     dep_df = gpd.read_file(in_shp)
     info_df = pd.read_csv(in_csv)
-    if len(info_df) > 0:
-        info_df.columns = [col.replace("-", "_")[:10] for col in info_df.columns]
-        info_df["id"] = info_df["region_id"]
-        info_df.drop("region_id", axis=1, inplace=True)
-        df = pd.merge(dep_df, info_df, on="id")
-        df.to_file(out_shp)
-    else:
-        print("No data to join")
+    if len(info_df) == 0:
+        print("No data to join, writing an empty file")
+    info_df.columns = [col.replace("-", "_")[:10] for col in info_df.columns]
+    info_df["id"] = info_df["region_id"]
+    info_df.drop("region_id", axis=1, inplace=True)
+    df = pd.merge(dep_df, info_df, on="id")
+    df.to_file(out_shp)
 
 
 def download_ned_by_huc(
