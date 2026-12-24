@@ -333,7 +333,7 @@ def levelSet(img, region_id, obj_uid, image_paras):
                 area_bbox_ratio,
             )
         )
-        level_img = np.ones(img.shape)
+        level_img = np.full(img.shape, float(unique_id))
         del img
         return level_img, dep_list
 
@@ -788,6 +788,10 @@ def DelineateDepressions(
     print("Pixel resolution: " + str(resolution))
     print("Read data time: {:.4f} seconds".format(time.time() - read_time))
 
+    # label the regions as they are in the sink image, before any cells are removed,
+    # so that the region ids are the same as in the output of ExtractSinks
+    sink_labels, _ = ndimage.label((image != 0) & (image != no_data_raw))
+
     min_elev, max_elev, no_data = get_min_max_nodata(
         image
     )  # set nodata value to a large value, e.g., 9999
@@ -813,7 +817,7 @@ def DelineateDepressions(
 
     # loop through regions and identify nested depressions in each region using level-set method
     for region in regions:  # iterate through each depression region
-        region_id = region.label
+        region_id = int(sink_labels[tuple(region.coords[0])])
         img = region.intensity_image  # dem subset for each region
         bbox = region.bbox
 
@@ -836,7 +840,7 @@ def DelineateDepressions(
 
         del out_obj, level_obj, region
 
-    del regions, label_objects
+    del regions, label_objects, sink_labels
 
     print("=========== Run time statistics =========== ")
     print("(rows, cols):\t\t\t {0}".format(str(rows_cols)))

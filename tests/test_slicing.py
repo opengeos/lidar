@@ -3,11 +3,17 @@
 
 """Unit tests for level-set slicing and min_depth filtering."""
 
+import os
+import tempfile
 import unittest
 
 import numpy as np
+import pandas as pd
+from osgeo import gdal
 
+from lidar.filling import ExtractSinks
 from lidar.slicing import (
+    DelineateDepressions,
     extract_levels,
     levelSet,
     obj_to_level,
@@ -166,6 +172,91 @@ class TestLevelSetMinDepth(unittest.TestCase):
             bool_comb=False,
         )
         self.assertTrue(result)
+
+
+class TestOutputIds(unittest.TestCase):
+    """IDs must match between the rasters and tables of both processing steps."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out_dir = tmp.name
+
+    def run_workflow(self, dem, sink_size=2, dep_size=2):
+        """Runs both steps and returns the region raster, ID raster and table."""
+        dem_path = os.path.join(self.out_dir, "input.tif")
+        rows, cols = dem.shape
+        ds = gdal.GetDriverByName("GTiff").Create(
+            dem_path, cols, rows, 1, gdal.GDT_Float32
+        )
+        ds.SetGeoTransform([0, 1, 0, rows, 0, -1])
+        ds.GetRasterBand(1).SetNoDataValue(-9999)
+        ds.GetRasterBand(1).WriteArray(dem)
+        ds = None
+
+        sink = ExtractSinks(dem_path, sink_size, self.out_dir, engine="richdem")
+        dep_id_path, _ = DelineateDepressions(
+            sink, dep_size, 0.5, 0.2, self.out_dir, False
+        )
+        regions = gdal.Open(os.path.join(self.out_dir, "region.tif")).ReadAsArray()
+        ids = gdal.Open(dep_id_path).ReadAsArray()
+        info = pd.read_csv(os.path.join(self.out_dir, "depressions_info.csv"))
+        return regions, ids, info
+
+    def assert_ids_match(self, regions, ids, info):
+        """Every depression is in the raster, inside the region the table names."""
+        self.assertEqual(set(np.unique(ids[ids > 0])), set(info["id"]))
+        for dep_id, region_id in zip(info["id"], info["region_id"]):
+            self.assertEqual(set(np.unique(regions[ids == dep_id])), {region_id})
+
+    def test_line_depressions_keep_their_own_id(self):
+        """One-cell-wide depressions must not all be written with ID 1."""
+        dem = np.full((12, 12), 10.0)
+        dem[2, 2:7] = [9, 8, 7, 8, 9]
+        dem[5, 2:7] = [9, 8, 7, 8, 9]
+        dem[7:11, 9] = [9, 8, 7, 9]
+
+        regions, ids, info = self.run_workflow(dem)
+
+        self.assertEqual(len(info), 3)
+        self.assert_ids_match(regions, ids, info)
+
+    def test_region_id_with_larger_min_size(self):
+        """Regions skipped by min_size must not renumber the remaining ones."""
+        dem = np.full((14, 14), 10.0)
+        dem[2:4, 2:4] = 8.0
+        dem[7:12, 7:12] = 9.0
+        dem[8:11, 8:11] = 8.0
+
+        regions, ids, info = self.run_workflow(dem, sink_size=2, dep_size=10)
+
+        self.assertEqual(list(info["region_id"]), [2])
+        self.assert_ids_match(regions, ids, info)
+
+    def test_region_id_with_sink_below_zero(self):
+        """Regions below 0 m are not delineated, but still count as regions."""
+        dem = np.full((14, 14), 10.0)
+        dem[2:4, 2:4] = -1.0
+        dem[7:12, 7:12] = 9.0
+        dem[8:11, 8:11] = 8.0
+
+        regions, ids, info = self.run_workflow(dem)
+
+        self.assertEqual(list(info["region_id"]), [2])
+        self.assert_ids_match(regions, ids, info)
+
+    def test_nan_cells_are_not_a_region(self):
+        """NaN cells must not be counted as a sink region."""
+        dem = np.full((14, 14), 10.0)
+        dem[:4, :4] = np.nan
+        dem[7:12, 7:12] = 9.0
+        dem[8:11, 8:11] = 8.0
+
+        regions, ids, info = self.run_workflow(dem)
+
+        table = pd.read_csv(os.path.join(self.out_dir, "regions_info.csv"))
+        self.assertEqual(list(table["region_id"]), [1])
+        self.assert_ids_match(regions, ids, info)
 
 
 if __name__ == "__main__":
