@@ -71,9 +71,12 @@ def get_min_max_nodata(image):
         tuple: The minimum, maximum, and no_data value.
     """
     max_elev = np.max(image)
-    nodata = (
-        pow(10, math.floor(math.log10(np.max(image))) + 2) - 1
-    )  # assign no data value
+    if max_elev > 0:
+        nodata = (
+            pow(10, math.floor(math.log10(np.max(image))) + 2) - 1
+        )  # assign no data value
+    else:
+        nodata = 9999  # the image has no valid cells
     image[image <= 0] = nodata  # change no data value
     min_elev = np.min(image)
     return min_elev, max_elev, nodata
@@ -756,11 +759,17 @@ def read_region_ids(in_region, in_sink):
     region = gdal.Open(in_region)
     sink = gdal.Open(in_sink)
     region_prj, sink_prj = region.GetProjection(), sink.GetProjection()
+    cols, rows = sink.RasterXSize, sink.RasterYSize
+    transform = sink.GetGeoTransform()
+    # largest possible shift of a corner, which must be a small part of a cell
+    shift = np.abs(np.subtract(region.GetGeoTransform(), transform))
+    max_shift = max(
+        np.dot(shift[:3], [1, cols, rows]), np.dot(shift[3:], [1, cols, rows])
+    )
+    cell_size = math.hypot(transform[1], transform[4])
     same_grid = (
-        (region.RasterXSize, region.RasterYSize) == (sink.RasterXSize, sink.RasterYSize)
-        and np.allclose(
-            region.GetGeoTransform(), sink.GetGeoTransform(), rtol=1e-9, atol=1e-9
-        )
+        (region.RasterXSize, region.RasterYSize) == (cols, rows)
+        and max_shift < 0.01 * cell_size
         and (
             region_prj == sink_prj
             or osr.SpatialReference(region_prj).IsSame(osr.SpatialReference(sink_prj))

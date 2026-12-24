@@ -18,6 +18,7 @@ from lidar.slicing import (
     extract_levels,
     levelSet,
     obj_to_level,
+    read_region_ids,
     set_image_paras,
     writeObject,
 )
@@ -338,6 +339,48 @@ class TestOutputIds(unittest.TestCase):
         info = pd.read_csv(os.path.join(self.out_dir, "depressions_info.csv"))
         self.assertEqual(list(info["region_id"]), [1, 2])
         self.assertEqual(list(info["count"]), [16, 16])
+
+    def test_sink_image_without_sinks(self):
+        """A sink image without any sink must give empty results."""
+        for no_data in [0, 9999, -9999]:
+            with self.subTest(no_data=no_data):
+                sink = os.path.join(self.out_dir, "empty.tif")
+                ds = gdal.GetDriverByName("GTiff").Create(
+                    sink, 14, 14, 1, gdal.GDT_Float32
+                )
+                ds.SetGeoTransform([0, 1, 0, 14, 0, -1])
+                ds.GetRasterBand(1).SetNoDataValue(no_data)
+                ds.GetRasterBand(1).Fill(no_data)
+                ds = None
+
+                dep_id_path, level_path = DelineateDepressions(
+                    sink, 2, 0.5, 0.2, self.out_dir, True
+                )
+
+                for path in [dep_id_path, level_path]:
+                    self.assertFalse(gdal.Open(path).ReadAsArray().any())
+                info = pd.read_csv(os.path.join(self.out_dir, "depressions_info.csv"))
+                self.assertEqual(len(info), 0)
+                ds = ogr.Open(os.path.join(self.out_dir, "depressions.shp"))
+                self.assertEqual(ds.GetLayer().GetFeatureCount(), 0)
+                ds = None
+                self.assertFalse(
+                    os.path.exists(os.path.join(self.out_dir, "img-level"))
+                )
+
+    def test_grid_check_with_large_coordinates(self):
+        """A shift of one small cell must be found far away from the origin."""
+        paths = []
+        for shift in [0, 0.01, 1e-7]:
+            paths.append(os.path.join(self.out_dir, "grid{}.tif".format(len(paths))))
+            ds = gdal.GetDriverByName("GTiff").Create(paths[-1], 14, 14, 1)
+            ds.SetGeoTransform([20000000 + shift, 0.01, 0, 10000000, 0, -0.01])
+            ds = None
+        sink, moved, rounded = paths
+
+        with self.assertRaises(ValueError):
+            read_region_ids(moved, sink)
+        self.assertEqual(read_region_ids(rounded, sink).shape, (14, 14))
 
     def test_nan_cells_are_not_a_region(self):
         """NaN cells must not be counted as a sink region."""
