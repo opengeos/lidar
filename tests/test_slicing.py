@@ -297,6 +297,28 @@ class TestOutputIds(unittest.TestCase):
             self.assertEqual(ds.GetLayer().GetFeatureCount(), count)
             ds = None
 
+    def test_sink_with_positive_no_data(self):
+        """No-data cells must not be delineated, whatever their value is."""
+        dem = np.full((14, 14), 10.0)
+        dem[2:6, 2:6] = 9.0
+        dem[3:5, 3:5] = 8.0
+        dem[8:12, 8:12] = 9.0
+        dem[9:11, 9:11] = 8.0
+        sink = self.extract_sinks(dem)
+        ds = gdal.Open(sink, gdal.GA_Update)
+        band = ds.GetRasterBand(1)
+        data = band.ReadAsArray()
+        data[data == 0] = 9999
+        band.WriteArray(data)
+        band.SetNoDataValue(9999)
+        band = ds = None
+
+        DelineateDepressions(sink, 2, 0.5, 0.2, self.out_dir)
+
+        info = pd.read_csv(os.path.join(self.out_dir, "depressions_info.csv"))
+        self.assertEqual(list(info["region_id"]), [1, 2])
+        self.assertEqual(list(info["count"]), [16, 16])
+
     def test_nan_cells_are_not_a_region(self):
         """NaN cells must not be counted as a sink region."""
         dem = np.full((14, 14), 10.0)

@@ -796,6 +796,8 @@ def DelineateDepressions(
     print("Pixel resolution: " + str(resolution))
     print("Read data time: {:.4f} seconds".format(time.time() - read_time))
 
+    image[image == no_data_raw] = 0  # no-data can also be a positive value
+
     # region ids must be the same as in the output of ExtractSinks, so take them from its
     # region image, or label the sink image before any cells are removed below
     if in_region is not None:
@@ -803,7 +805,7 @@ def DelineateDepressions(
         if sink_labels.shape != image.shape:
             raise ValueError("in_region and in_sink must have the same shape.")
     else:
-        sink_labels, _ = ndimage.label((image != 0) & (image != no_data_raw))
+        sink_labels, _ = ndimage.label(image != 0)
 
     min_elev, max_elev, no_data = get_min_max_nodata(
         image
