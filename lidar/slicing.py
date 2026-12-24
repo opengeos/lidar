@@ -71,9 +71,12 @@ def get_min_max_nodata(image):
         tuple: The minimum, maximum, and no_data value.
     """
     max_elev = np.max(image)
-    nodata = (
-        pow(10, math.floor(math.log10(np.max(image))) + 2) - 1
-    )  # assign no data value
+    if max_elev > 0:
+        nodata = (
+            pow(10, math.floor(math.log10(np.max(image))) + 2) - 1
+        )  # assign no data value
+    else:
+        nodata = 9999  # the image has no valid cells
     image[image <= 0] = nodata  # change no data value
     min_elev = np.min(image)
     return min_elev, max_elev, nodata
@@ -333,7 +336,7 @@ def levelSet(img, region_id, obj_uid, image_paras):
                 area_bbox_ratio,
             )
         )
-        level_img = np.ones(img.shape)
+        level_img = np.full(img.shape, float(unique_id))
         del img
         return level_img, dep_list
 
@@ -740,8 +743,53 @@ def np2rdarray(in_array, no_data, projection, geotransform):
     return out_array
 
 
+def read_region_ids(in_region, in_sink):
+    """Reads the region ids for a sink image.
+
+    Args:
+        in_region (str): The file path to region.tif from ExtractSinks.
+        in_sink (str): The file path to the sink image.
+
+    Raises:
+        ValueError: If the two images do not cover the same grid.
+
+    Returns:
+        np.array: The numpy array containing the region ids.
+    """
+    region = gdal.Open(in_region)
+    sink = gdal.Open(in_sink)
+    region_prj, sink_prj = region.GetProjection(), sink.GetProjection()
+    cols, rows = sink.RasterXSize, sink.RasterYSize
+    transform = sink.GetGeoTransform()
+    # largest possible shift of a corner, which must be a small part of a cell
+    shift = np.abs(np.subtract(region.GetGeoTransform(), transform))
+    max_shift = max(
+        np.dot(shift[:3], [1, cols, rows]), np.dot(shift[3:], [1, cols, rows])
+    )
+    cell_size = math.hypot(transform[1], transform[4])
+    same_grid = (
+        (region.RasterXSize, region.RasterYSize) == (cols, rows)
+        and max_shift < 0.01 * cell_size
+        and (
+            region_prj == sink_prj
+            or osr.SpatialReference(region_prj).IsSame(osr.SpatialReference(sink_prj))
+        )
+    )
+    if not same_grid:
+        raise ValueError(
+            "in_region and in_sink must have the same size, position and projection."
+        )
+    return region.ReadAsArray()
+
+
 def DelineateDepressions(
-    in_sink, min_size, min_depth, interval, out_dir, bool_level_shp=False
+    in_sink,
+    min_size,
+    min_depth,
+    interval,
+    out_dir,
+    bool_level_shp=False,
+    in_region=None,
 ):
     """Delineates nested depressions.
 
@@ -752,12 +800,19 @@ def DelineateDepressions(
         interval (float): The slicing interval.
         out_dir (str): The file path to the output directory.
         bool_level_shp (bool, optional): Whether to generate shapefiles for each individual level. Defaults to False.
+        in_region (str, optional): The file path to region.tif from ExtractSinks. If given, region ids are read from it.
+            Use it when sinks can contain cells at exactly 0 m, which are no-data in the sink image. Defaults to None.
 
     Returns:
         tuple: The output level image, and the output object image.
     """
     # The following parameters can be used by default
     interval = interval * (-1)  # convert slicing interval to negative value
+
+    # check the region image before the results of an earlier run are deleted
+    sink_labels = None
+    if in_region is not None:
+        sink_labels = read_region_ids(in_region, in_sink)
 
     out_img_dir = os.path.join(out_dir, "img-level")
     out_shp_dir = os.path.join(out_dir, "shp-level")
@@ -788,6 +843,13 @@ def DelineateDepressions(
     print("Pixel resolution: " + str(resolution))
     print("Read data time: {:.4f} seconds".format(time.time() - read_time))
 
+    image[image == no_data_raw] = 0  # no-data can also be a positive value
+
+    # region ids must be the same as in the output of ExtractSinks, so take them from its
+    # region image, or label the sink image before any cells are removed below
+    if sink_labels is None:
+        sink_labels, _ = ndimage.label(image != 0)
+
     min_elev, max_elev, no_data = get_min_max_nodata(
         image
     )  # set nodata value to a large value, e.g., 9999
@@ -813,7 +875,7 @@ def DelineateDepressions(
 
     # loop through regions and identify nested depressions in each region using level-set method
     for region in regions:  # iterate through each depression region
-        region_id = region.label
+        region_id = int(sink_labels[tuple(region.coords[0])])
         img = region.intensity_image  # dem subset for each region
         bbox = region.bbox
 
@@ -836,7 +898,7 @@ def DelineateDepressions(
 
         del out_obj, level_obj, region
 
-    del regions, label_objects
+    del regions, label_objects, sink_labels
 
     print("=========== Run time statistics =========== ")
     print("(rows, cols):\t\t\t {0}".format(str(rows_cols)))

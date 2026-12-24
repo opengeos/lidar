@@ -336,6 +336,7 @@ def ExtractSinks(
 
     # nb_labels is the total number of objects. 0 represents background object.
     print("Region grouping ...")
+    dem_diff[np.isnan(dem_diff)] = 0  # NaN cells are not part of any region
     label_objects, nb_labels = regionGroup(dem_diff, min_size, no_data)
     dem_diff[label_objects == 0] = 0
     depth = np2rdarray(
