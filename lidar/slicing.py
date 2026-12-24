@@ -740,6 +740,39 @@ def np2rdarray(in_array, no_data, projection, geotransform):
     return out_array
 
 
+def read_region_ids(in_region, in_sink):
+    """Reads the region ids for a sink image.
+
+    Args:
+        in_region (str): The file path to region.tif from ExtractSinks.
+        in_sink (str): The file path to the sink image.
+
+    Raises:
+        ValueError: If the two images do not cover the same grid.
+
+    Returns:
+        np.array: The numpy array containing the region ids.
+    """
+    region = gdal.Open(in_region)
+    sink = gdal.Open(in_sink)
+    region_prj, sink_prj = region.GetProjection(), sink.GetProjection()
+    same_grid = (
+        (region.RasterXSize, region.RasterYSize) == (sink.RasterXSize, sink.RasterYSize)
+        and np.allclose(
+            region.GetGeoTransform(), sink.GetGeoTransform(), rtol=1e-9, atol=1e-9
+        )
+        and (
+            region_prj == sink_prj
+            or osr.SpatialReference(region_prj).IsSame(osr.SpatialReference(sink_prj))
+        )
+    )
+    if not same_grid:
+        raise ValueError(
+            "in_region and in_sink must have the same size, position and projection."
+        )
+    return region.ReadAsArray()
+
+
 def DelineateDepressions(
     in_sink,
     min_size,
@@ -766,6 +799,11 @@ def DelineateDepressions(
     """
     # The following parameters can be used by default
     interval = interval * (-1)  # convert slicing interval to negative value
+
+    # check the region image before the results of an earlier run are deleted
+    sink_labels = None
+    if in_region is not None:
+        sink_labels = read_region_ids(in_region, in_sink)
 
     out_img_dir = os.path.join(out_dir, "img-level")
     out_shp_dir = os.path.join(out_dir, "shp-level")
@@ -800,11 +838,7 @@ def DelineateDepressions(
 
     # region ids must be the same as in the output of ExtractSinks, so take them from its
     # region image, or label the sink image before any cells are removed below
-    if in_region is not None:
-        sink_labels = gdal.Open(in_region).ReadAsArray()
-        if sink_labels.shape != image.shape:
-            raise ValueError("in_region and in_sink must have the same shape.")
-    else:
+    if sink_labels is None:
         sink_labels, _ = ndimage.label(image != 0)
 
     min_elev, max_elev, no_data = get_min_max_nodata(

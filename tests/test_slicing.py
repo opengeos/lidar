@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 import pandas as pd
-from osgeo import gdal, ogr
+from osgeo import gdal, ogr, osr
 
 from lidar.common import join_tables
 from lidar.filling import ExtractSinks
@@ -267,17 +267,37 @@ class TestOutputIds(unittest.TestCase):
         self.assertEqual(list(info["region_id"]), [2, 2, 3])
         self.assert_ids_match(regions, ids, info)
 
-    def test_in_region_with_another_shape(self):
-        """A region raster of another DEM must be refused."""
+    def test_in_region_from_another_dem(self):
+        """A region raster of another DEM is refused before old output is removed."""
         dem = np.full((14, 14), 10.0)
         dem[7:12, 7:12] = 9.0
         dem[8:11, 8:11] = 8.0
         sink = self.extract_sinks(dem)
-        other = os.path.join(self.out_dir, "other.tif")
-        gdal.GetDriverByName("GTiff").Create(other, 5, 5, 1, gdal.GDT_Int32)
+        DelineateDepressions(sink, 2, 0.5, 0.2, self.out_dir, True)
+        shp_dir = os.path.join(self.out_dir, "shp-level")
+        old_files = sorted(os.listdir(shp_dir))
+        self.assertTrue(old_files)
 
-        with self.assertRaises(ValueError):
-            DelineateDepressions(sink, 2, 0.5, 0.2, self.out_dir, in_region=other)
+        utm = osr.SpatialReference()
+        utm.ImportFromProj4("+proj=utm +zone=33 +datum=WGS84 +units=m")
+        same = [0, 1, 0, 14, 0, -1]
+        moved = [500, 1, 0, 14, 0, -1]
+        other = os.path.join(self.out_dir, "other.tif")
+        for size, transform, projection in [
+            (5, same, ""),
+            (14, moved, ""),
+            (14, same, utm.ExportToWkt()),
+        ]:
+            ds = gdal.GetDriverByName("GTiff").Create(other, size, size, 1)
+            ds.SetGeoTransform(transform)
+            ds.SetProjection(projection)
+            ds = None
+            with self.subTest(size=size, transform=transform, projection=projection):
+                with self.assertRaises(ValueError):
+                    DelineateDepressions(
+                        sink, 2, 0.5, 0.2, self.out_dir, in_region=other
+                    )
+                self.assertEqual(sorted(os.listdir(shp_dir)), old_files)
 
     def test_join_tables_replaces_old_file_without_sinks(self):
         """A run without sinks must not leave the previous result in place."""
